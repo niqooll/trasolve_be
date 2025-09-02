@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "es2020",         /* Menentukan versi JavaScript output */
+    "module": "commonjs",      /* Sistem modul yang digunakan */
+    "lib": ["es6", "dom"],     /* Library bawaan yang akan digunakan */
+    "outDir": "./dist",        /* Folder output untuk file JavaScript hasil kompilasi */
+    "rootDir": "./src",        /* Folder input yang berisi file TypeScript */
+    "strict": true,            /* Mengaktifkan semua aturan pengecekan tipe yang ketat */
+    "esModuleInterop": true,   /* Memungkinkan interoperabilitas modul CommonJS dan ES */
+    "skipLibCheck": true,      /* Melewati pengecekan tipe pada file deklarasi (.d.ts) */
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["src/**/*"]    /* Hanya file di dalam folder 'src' yang akan di-compile */
+}

@@ -1,0 +1,65 @@
+// File: prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String
+  points    Int      @default(0)
+  role      String   @default("USER")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transactions          Transaction[] @relation("UserTransactions")
+  processedTransactions Transaction[] @relation("AdminProcessedTransactions")
+  notifications         Notification[] // Relasi baru ke notifikasi
+}
+
+model VendingMachine {
+  id        String   @id @default(uuid())
+  location  String
+  status    String   @default("active")
+  createdAt DateTime @default(now())
+
+  transactions Transaction[]
+}
+
+model Transaction {
+  id            String    @id @default(uuid())
+  type          String
+  amount        Int
+  status        String
+  createdAt     DateTime  @default(now())
+  metadata      Json?
+  processedAt   DateTime?
+  processedById String?
+
+  userId    String
+  machineId String?
+
+  user        User            @relation("UserTransactions", fields: [userId], references: [id])
+  machine     VendingMachine? @relation(fields: [machineId], references: [id])
+  processedBy User?           @relation("AdminProcessedTransactions", fields: [processedById], references: [id])
+}
+
+// --- MODEL BARU UNTUK NOTIFIKASI ---
+model Notification {
+  id        String   @id @default(uuid())
+  message   String   // Isi pesan notifikasi
+  isRead    Boolean  @default(false) // Status sudah dibaca atau belum
+  createdAt DateTime @default(now())
+  
+  // Kunci relasi ke User
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+}
