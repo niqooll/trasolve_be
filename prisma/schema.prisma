@@ -22,7 +22,9 @@ model User {
 
   transactions          Transaction[] @relation("UserTransactions")
   processedTransactions Transaction[] @relation("AdminProcessedTransactions")
-  notifications         Notification[] // Relasi baru ke notifikasi
+  notifications         Notification[]
+  refreshTokens         RefreshToken[]
+  auditLogs            AuditLog[]
 }
 
 model VendingMachine {
@@ -52,14 +54,45 @@ model Transaction {
   processedBy User?           @relation("AdminProcessedTransactions", fields: [processedById], references: [id])
 }
 
-// --- MODEL BARU UNTUK NOTIFIKASI ---
 model Notification {
   id        String   @id @default(uuid())
-  message   String   // Isi pesan notifikasi
-  isRead    Boolean  @default(false) // Status sudah dibaca atau belum
+  message   String
+  isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
   
-  // Kunci relasi ke User
   userId    String
   user      User     @relation(fields: [userId], references: [id])
+}
+
+// === NEW SECURITY TABLES ===
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  action     String   // CREATE, UPDATE, DELETE, LOGIN, etc
+  tableName  String?  // Which table was affected
+  recordId   String?  // ID of the affected record
+  userId     String?  // Who performed the action
+  ipAddress  String?
+  userAgent  String?
+  oldValues  Json?    // Previous values (for updates)
+  newValues  Json?    // New values
+  createdAt  DateTime @default(now())
+  
+  user       User?    @relation(fields: [userId], references: [id])
+  
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
 }

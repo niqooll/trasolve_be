@@ -5,7 +5,11 @@ import { authenticateToken } from '../../middlewares/auth.middleware';
 import { isAdmin } from '../../middlewares/admin.middleware';
 
 const router = Router();
+
+// Apply authentication and admin check to all routes
 router.use(authenticateToken, isAdmin);
+
+// Admin routes
 router.get('/withdrawals/pending', adminController.getPending);
 router.get('/users', adminController.getUsers);
 router.put('/users/:id/role', adminController.changeRole);
