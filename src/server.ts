@@ -151,7 +151,19 @@ if (NODE_ENV === 'production') {
 }
 
 // 404 handler for unknown routes
-app.use('*', notFoundHandler);
+app.use((req, res, next) => {
+  // Skip jika sudah ada response
+  if (res.headersSent) {
+    return next();
+  }
+  
+  // Cek apakah route ditemukan
+  if (!req.route) {
+    return notFoundHandler(req, res);
+  }
+  
+  next();
+});
 
 // Global error handler (must be last)
 app.use(errorHandler);

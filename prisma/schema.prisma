@@ -67,14 +67,18 @@ model Notification {
 // === NEW SECURITY TABLES ===
 
 model RefreshToken {
-  id        String   @id @default(uuid())
+  id        String   @id @default(cuid())
   token     String   @unique
   userId    String
   expiresAt DateTime
   createdAt DateTime @default(now())
-  
+
+  // --- TAMBAHKAN DUA BARIS INI ---
+  ipAddress String?
+  userAgent String?
+
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
+
   @@index([userId])
 }
 

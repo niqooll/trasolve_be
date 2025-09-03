@@ -1,8 +1,11 @@
-// File: src/api/auth/auth.routes.ts
 import { Router } from 'express';
 import * as authController from './auth.controller';
 import { validate } from '../../middlewares/validation.middleware';
-import { authenticateToken, validateRefreshToken } from '../../middlewares/auth.middleware';
+import { 
+  authenticateToken,
+  logoutAndBlacklistToken,
+  requireAdmin // Assuming you might have admin-specific auth routes later
+} from '../../middlewares/auth.middleware';
 import { 
   registerSchema, 
   loginSchema, 
@@ -12,15 +15,21 @@ import {
 
 const router = Router();
 
-// Public routes
+// === Public Routes ===
 router.post('/register', validate(registerSchema), authController.register);
 router.post('/login', validate(loginSchema), authController.login);
-router.post('/refresh', validate(refreshTokenSchema), validateRefreshToken, authController.refresh);
+router.post('/refresh', authController.refresh);
 
-// Protected routes (require authentication)
-router.post('/logout', authenticateToken, authController.logout);
+// === Protected Routes (require valid access token) ===
+router.post(
+  '/logout', 
+  authenticateToken, 
+  logoutAndBlacklistToken, // 1. Blacklists the access token
+  authController.logout    // 2. Invalidates the refresh token from DB
+);
 router.post('/logout-all', authenticateToken, authController.logoutAll);
 router.get('/me', authenticateToken, authController.me);
 router.put('/change-password', authenticateToken, validate(changePasswordSchema), authController.changePassword);
 
 export default router;
+

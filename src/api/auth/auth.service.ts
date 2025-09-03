@@ -1,4 +1,3 @@
-// File: src/api/auth/auth.service.ts
 import { PrismaClient, Prisma } from '../../generated/prisma';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -8,6 +7,7 @@ import { logger } from '../../middlewares/errorHandler.middleware';
 
 const prisma = new PrismaClient();
 
+// --- Type Definitions ---
 type RegisterUserInput = {
   name: string;
   email: string;
@@ -25,301 +25,159 @@ interface TokenPair {
   expiresIn: number;
 }
 
+// --- AuthService Class ---
 export class AuthService {
   private static readonly ACCESS_TOKEN_EXPIRY = '15m';
   private static readonly REFRESH_TOKEN_EXPIRY = '7d';
-  private static readonly SALT_ROUNDS = 12; // Increased from 10 for better security
+  private static readonly SALT_ROUNDS = 12;
 
-  // Register new user
   static async registerUser(userData: RegisterUserInput, ipAddress?: string, userAgent?: string) {
     const { name, email, password } = userData;
 
-    // Additional validation
-    if (password.length < 6) {
-      throw new ValidationError('Password minimal 6 karakter');
-    }
-
-    if (!email.includes('@')) {
-      throw new ValidationError('Format email tidak valid');
-    }
-
     try {
-      // Hash password with increased salt rounds
       const hashedPassword = await bcrypt.hash(password, this.SALT_ROUNDS);
-
-      // Create user in transaction
-      const newUser = await prisma.$transaction(async (tx) => {
-        const user = await tx.user.create({
-          data: {
-            name: name.trim(),
-            email: email.toLowerCase().trim(),
-            password: hashedPassword,
-          },
-        });
-
-        // Log successful registration
-        await tx.auditLog.create({
-          data: {
-            action: 'USER_REGISTER',
-            userId: user.id,
-            ipAddress,
-            userAgent,
-            newValues: {
-              name: user.name,
-              email: user.email,
-              role: user.role
-            }
-          }
-        });
-
-        return user;
+      const newUser = await prisma.user.create({
+        data: {
+          name: name.trim(),
+          email: email.toLowerCase().trim(),
+          password: hashedPassword,
+        },
       });
 
-      // Remove password from response
-      const { password: _, ...userWithoutPassword } = newUser;
+      const tokens = await this.generateTokenPair(newUser.id, newUser.role, ipAddress, userAgent);
+
+      await prisma.auditLog.create({
+        data: {
+          action: 'USER_REGISTER',
+          userId: newUser.id,
+          ipAddress,
+          userAgent,
+          newValues: { name: newUser.name, email: newUser.email, role: newUser.role }
+        }
+      });
       
-      // Generate token pair
-      const tokens = await this.generateTokenPair(newUser.id, newUser.role);
-
-      logger.info('User registered successfully', { 
-        userId: newUser.id, 
-        email: newUser.email,
-        ipAddress 
-      });
-
-      return { 
-        user: userWithoutPassword, 
-        tokens 
-      };
+      logger.info('User registered successfully', { userId: newUser.id, email: newUser.email, ipAddress });
+      
+      const { password: _, ...userWithoutPassword } = newUser;
+      return { user: userWithoutPassword, tokens };
 
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError) {
-        if (error.code === 'P2002') {
-          throw new ConflictError('Email sudah terdaftar. Silakan gunakan email lain atau login.');
-        }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictError('Email sudah terdaftar. Silakan gunakan email lain atau login.');
       }
       throw error;
     }
   }
 
-  // Login user
   static async loginUser(loginData: LoginUserInput, ipAddress?: string, userAgent?: string) {
     const { email, password } = loginData;
 
-    if (!email || !password) {
-      throw new ValidationError('Email dan password wajib diisi');
-    }
+    const user = await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } });
 
-    try {
-      const user = await prisma.user.findUnique({ 
-        where: { email: email.toLowerCase().trim() } 
-      });
-
-      if (!user || !(await bcrypt.compare(password, user.password))) {
-        // Log failed login attempt
-        await prisma.auditLog.create({
-          data: {
-            action: 'LOGIN_FAILED',
-            ipAddress,
-            userAgent,
-            newValues: { email }
-          }
-        });
-
-        throw new AuthenticationError('Email atau password salah');
-      }
-
-      // Clean up old refresh tokens for this user (optional: keep last 5)
-      await this.cleanupOldTokens(user.id);
-
-      // Generate new token pair
-      const tokens = await this.generateTokenPair(user.id, user.role);
-
-      // Log successful login
+    if (!user || !(await bcrypt.compare(password, user.password))) {
       await prisma.auditLog.create({
-        data: {
-          action: 'LOGIN_SUCCESS',
-          userId: user.id,
-          ipAddress,
-          userAgent,
-        }
+        data: { action: 'LOGIN_FAILED', ipAddress, userAgent, newValues: { email } }
       });
-
-      // Remove password from response
-      const { password: _, ...userWithoutPassword } = user;
-
-      logger.info('User logged in successfully', { 
-        userId: user.id, 
-        email: user.email,
-        ipAddress 
-      });
-
-      return { 
-        user: userWithoutPassword, 
-        tokens 
-      };
-
-    } catch (error) {
-      if (error instanceof AuthenticationError) {
-        logger.warn('Failed login attempt', { email, ipAddress });
-      }
-      throw error;
+      throw new AuthenticationError('Email atau password salah');
     }
+
+    await this.cleanupOldTokens(user.id);
+    const tokens = await this.generateTokenPair(user.id, user.role, ipAddress, userAgent);
+
+    await prisma.auditLog.create({
+      data: { action: 'LOGIN_SUCCESS', userId: user.id, ipAddress, userAgent }
+    });
+
+    logger.info('User logged in successfully', { userId: user.id, email: user.email, ipAddress });
+    
+    const { password: _, ...userWithoutPassword } = user;
+    return { user: userWithoutPassword, tokens };
   }
 
-  // Refresh access token
-  static async refreshAccessToken(refreshToken: string, ipAddress?: string, userAgent?: string) {
+  static async refreshAccessToken(refreshToken: string, ipAddress?: string, userAgent?: string): Promise<TokenPair> {
     if (!refreshToken) {
       throw new ValidationError('Refresh token diperlukan');
     }
 
     try {
       const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET!) as any;
-      
-      // Find valid refresh token in database
       const storedToken = await prisma.refreshToken.findFirst({
-        where: {
-          token: refreshToken,
-          userId: decoded.userId,
-          expiresAt: { gt: new Date() }
-        },
-        include: { user: true }
+        where: { token: refreshToken, userId: decoded.userId },
+        include: { user: true },
       });
 
-      if (!storedToken) {
+      if (!storedToken || storedToken.expiresAt < new Date()) {
+        logger.warn('Attempt to use invalid, expired, or replayed refresh token', { userId: decoded.userId, ipAddress });
         throw new AuthenticationError('Refresh token tidak valid atau telah kadaluarsa');
       }
 
-      // Generate new access token
-      const accessToken = jwt.sign(
-        { userId: storedToken.userId, role: storedToken.user.role },
-        process.env.JWT_ACCESS_SECRET!,
-        { expiresIn: this.ACCESS_TOKEN_EXPIRY }
-      );
+      if (storedToken.ipAddress !== ipAddress || storedToken.userAgent !== userAgent) {
+        logger.error('Suspicious refresh token usage: IP/UA mismatch. Invalidating all sessions.', {
+            userId: storedToken.userId,
+            storedIp: storedToken.ipAddress,
+            currentIp: ipAddress
+        });
+        await this.logoutAllDevices(storedToken.userId);
+        throw new AuthenticationError('Aktivitas mencurigakan terdeteksi. Semua sesi telah dihentikan.');
+      }
 
-      // Log token refresh
-      await prisma.auditLog.create({
-        data: {
-          action: 'TOKEN_REFRESH',
-          userId: storedToken.userId,
-          ipAddress,
-          userAgent,
-        }
-      });
-
-      logger.info('Token refreshed successfully', { userId: storedToken.userId });
-
-      return {
-        accessToken,
-        expiresIn: 15 * 60 // 15 minutes in seconds
-      };
+      await prisma.refreshToken.delete({ where: { id: storedToken.id } });
+      const newTokens = await this.generateTokenPair(storedToken.userId, storedToken.user.role, ipAddress, userAgent);
+      logger.info('Token refreshed successfully with rotation', { userId: storedToken.userId });
+      return newTokens;
 
     } catch (error) {
-      if (error instanceof jwt.JsonWebTokenError) {
-        throw new AuthenticationError('Refresh token tidak valid');
-      }
-      if (error instanceof jwt.TokenExpiredError) {
-        throw new AuthenticationError('Refresh token telah kadaluarsa');
+      if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.TokenExpiredError) {
+        throw new AuthenticationError('Refresh token tidak valid atau telah kadaluarsa');
       }
       throw error;
     }
   }
 
-  // Logout user (invalidate refresh token)
   static async logoutUser(refreshToken: string, userId?: string, ipAddress?: string, userAgent?: string) {
-    try {
-      if (refreshToken) {
-        await prisma.refreshToken.deleteMany({
-          where: { token: refreshToken }
-        });
-      }
-
-      // Log logout
-      if (userId) {
-        await prisma.auditLog.create({
-          data: {
-            action: 'LOGOUT',
-            userId,
-            ipAddress,
-            userAgent,
-          }
-        });
-      }
-
-      logger.info('User logged out successfully', { userId });
-      
-    } catch (error) {
-      if (error instanceof Error) {
-        logger.error('Error during logout', { error: error.message, userId });
-      } else {
-        logger.error('Error during logout', { error, userId });
-      }
+    if (refreshToken) {
+      await prisma.refreshToken.deleteMany({ where: { token: refreshToken } });
     }
-  }
-
-  // Logout from all devices (invalidate all refresh tokens)
-  static async logoutAllDevices(userId: string, ipAddress?: string, userAgent?: string) {
-    try {
-      await prisma.refreshToken.deleteMany({
-        where: { userId }
-      });
-
-      // Log logout from all devices
+    if (userId) {
       await prisma.auditLog.create({
-        data: {
-          action: 'LOGOUT_ALL_DEVICES',
-          userId,
-          ipAddress,
-          userAgent,
-        }
+        data: { action: 'LOGOUT', userId, ipAddress, userAgent }
       });
-
-      logger.info('User logged out from all devices', { userId });
-
-    } catch (error) {
-      if (error instanceof Error) {
-        logger.error('Error during logout', { error: error.message, userId });
-      } else {
-        logger.error('Error during logout', { error, userId });
-      }
+      logger.info('User logged out successfully', { userId });
     }
   }
 
-  // Generate token pair (access + refresh)
-  private static async generateTokenPair(userId: string, role: string): Promise<TokenPair> {
-    const payload = { userId, role };
+  static async logoutAllDevices(userId: string, ipAddress?: string, userAgent?: string) {
+    await prisma.refreshToken.deleteMany({ where: { userId } });
+    await prisma.auditLog.create({
+      data: { action: 'LOGOUT_ALL_DEVICES', userId, ipAddress, userAgent }
+    });
+    logger.info('User logged out from all devices', { userId });
+  }
+
+  private static async generateTokenPair(userId: string, role: string, ipAddress?: string, userAgent?: string): Promise<TokenPair> {
+    const accessTokenPayload = { 
+      userId, 
+      role,
+      iss: process.env.JWT_ISSUER || 'trasolve-api',
+      aud: process.env.JWT_AUDIENCE || 'trasolve-users'
+    };
     
-    // Generate access token (short-lived)
-    const accessToken = jwt.sign(
-      payload,
-      process.env.JWT_ACCESS_SECRET!,
-      { expiresIn: this.ACCESS_TOKEN_EXPIRY }
-    );
+    const accessToken = jwt.sign(accessTokenPayload, process.env.JWT_ACCESS_SECRET!, { expiresIn: this.ACCESS_TOKEN_EXPIRY });
+    const refreshToken = jwt.sign({ userId, tokenId: crypto.randomUUID() }, process.env.JWT_REFRESH_SECRET!, { expiresIn: this.REFRESH_TOKEN_EXPIRY });
 
-    // Generate refresh token (long-lived)
-    const refreshToken = jwt.sign(
-      { userId, tokenId: crypto.randomUUID() },
-      process.env.JWT_REFRESH_SECRET!,
-      { expiresIn: this.REFRESH_TOKEN_EXPIRY }
-    );
-
-    // Store refresh token in database
     await prisma.refreshToken.create({
       data: {
         token: refreshToken,
         userId,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
+        ipAddress,
+        userAgent,
       }
     });
 
-    return {
-      accessToken,
-      refreshToken,
-      expiresIn: 15 * 60 // 15 minutes in seconds
-    };
+    return { accessToken, refreshToken, expiresIn: 15 * 60 };
   }
 
-  // Clean up old refresh tokens (keep only last 5 per user)
   private static async cleanupOldTokens(userId: string) {
     try {
       const tokens = await prisma.refreshToken.findMany({
@@ -331,28 +189,16 @@ export class AuthService {
       if (tokens.length > 5) {
         const tokensToDelete = tokens.slice(5);
         await prisma.refreshToken.deleteMany({
-          where: {
-            id: { in: tokensToDelete.map(t => t.id) }
-          }
+          where: { id: { in: tokensToDelete.map(t => t.id) } }
         });
       }
     } catch (error) {
-      if (error instanceof Error) {
-        logger.error('Error during logout', { error: error.message, userId });
-      } else {
-        logger.error('Error during logout', { error, userId });
-      }
+      logger.error('Error during old token cleanup', { error, userId });
     }
   }
 
-  // Validate password strength
   static validatePassword(password: string): boolean {
-    // At least 8 characters, 1 uppercase, 1 lowercase, 1 number
-    const strongRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#\$%\^&\*])/;
+    const strongRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*])/;
     return password.length >= 8 && strongRegex.test(password);
   }
 }
-
-// Export individual functions for backward compatibility
-export const registerUser = AuthService.registerUser;
-export const loginUser = AuthService.loginUser;

@@ -2,6 +2,8 @@
 import { Request, Response, NextFunction } from 'express';
 import DOMPurify from 'dompurify';
 import { JSDOM } from 'jsdom';
+import { ZodError } from 'zod'; // <-- TAMBAHKAN INI
+import { ValidationError } from './errorHandler.middleware';
 
 // Setup DOMPurify for server-side XSS prevention
 const window = new JSDOM('').window;
@@ -25,31 +27,25 @@ export const validate = (schema: any) =>
       
       // Replace request data with validated data
       req.body = validatedData.body || req.body;
-      req.query = validatedData.query || req.query;
-      req.params = validatedData.params || req.params;
-      
+      Object.assign(req.query, validatedData.query);
+      Object.assign(req.params, validatedData.params);
+
       return next();
-    } catch (error: any) {
-      // Handle Zod errors without importing ZodError
-      if (error.name === 'ZodError' && error.errors && Array.isArray(error.errors)) {
-        const errorMessages = error.errors.map((err: any) => {
-          const path = err.path?.join?.('.') || 'field';
-          return `${path}: ${err.message}`;
+    } catch (error) {
+      // --- INI BAGIAN YANG DIPERBAIKI ---
+      if (error instanceof ZodError) {
+        // Format pesan error dari Zod
+        const errorMessages = error.errors.map((err) => {
+          return `${err.path.join('.')}: ${err.message}`;
         }).join('; ');
         
-        return res.status(400).json({
-          success: false,
-          message: 'Data tidak valid',
-          errors: errorMessages,
-          statusCode: 400
-        });
+        // Buat error kustom dan teruskan ke errorHandler pusat
+        const validationError = new ValidationError(`Validasi gagal: ${errorMessages}`);
+        return next(validationError); // <-- GUNAKAN next(error)
       }
       
-      return res.status(500).json({
-        success: false,
-        message: 'Terjadi kesalahan validasi',
-        statusCode: 500
-      });
+      // Untuk error tak terduga lainnya, biarkan errorHandler yang menangani
+      return next(error); // <-- GUNAKAN next(error)
     }
 };
 
